@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useCellar, effectiveDrinkUntil } from './store'
 import { DISH_CATEGORIES, TASTE_AXES, AROMAS, dishById } from './pairing'
 import { isSparkling, CountryPicker, ClassificationPicker, Chip, colorEmoji, WINE_USAGES } from './wineConstants'
@@ -12,6 +12,7 @@ import { ListGroup, ListRow } from '../../ui/List'
 import { StatusPill } from '../../ui/Controls'
 import { confirmAction, showToast } from '../../ui/feedback'
 import WineGuideCard from './WineGuideCard'
+import { loadLabelPhoto, analyzeLabelPhoto, detectBarcode } from './labelPhoto'
 
 const COLOR_BG = { rot: 'from-rose-900 to-rose-700', weiß: 'from-yellow-700 to-yellow-500', rosé: 'from-pink-800 to-rose-600', schaum: 'from-amber-600 to-amber-400' }
 const COLOR_NAME = { rot: 'Rotwein', weiß: 'Weißwein', rosé: 'Rosé', schaum: 'Schaumwein' }
@@ -346,8 +347,36 @@ function EditSheet({ bottle, onClose, onSave }) {
   const [slot, setSlot]     = useState(bottle.slot || '')
   const [gridRow, setGridRow] = useState(bottle.row ?? null)
   const [gridCol, setGridCol] = useState(bottle.col ?? null)
+  const [photoData, setPhotoData] = useState(bottle.photoData || null)
+  const [barcode, setBarcode] = useState(bottle.barcode || '')
+  const [analyzing, setAnalyzing] = useState(false)
+  const [photoMsg, setPhotoMsg] = useState('')
+  const photoRef = useRef(null)
   const selectedRack = racks.find(r => r.id === rackId)
   const isGrid = selectedRack?.rows > 0 && selectedRack?.cols > 0
+
+  // Foto übernehmen und leere Felder aus dem Etikett ergänzen – Eingetragenes bleibt unangetastet
+  async function handlePhoto(e) {
+    const file = e.target.files?.[0]; if (!file) return
+    e.target.value = ''
+    const { dataUrl, canvas } = await loadLabelPhoto(file)
+    setPhotoData(dataUrl)
+    if (!barcode) detectBarcode(canvas).then(code => { if (code) setBarcode(code) })
+    setAnalyzing(true); setPhotoMsg('')
+    const res = await analyzeLabelPhoto(dataUrl)
+    setAnalyzing(false)
+    if (!res.ok) { setPhotoMsg('Foto übernommen. Das Etikett ließ sich nicht auslesen.'); return }
+    const d = res.data
+    const fill = [
+      [d.winery, winery, setWinery], [d.region, region, setRegion], [d.country, country, setCountry],
+      [d.grape, grape, setGrape], [d.alcohol, alcohol, setAlcohol], [d.sweetness, sweetness, setSweetness],
+      [d.classification, classification, setClassification],
+    ].filter(([v, cur]) => v && !String(cur).trim())
+    fill.forEach(([v, , set]) => set(String(v)))
+    setPhotoMsg(fill.length
+      ? `Foto übernommen, ${fill.length} leere ${fill.length === 1 ? 'Feld' : 'Felder'} ergänzt.`
+      : 'Foto übernommen.')
+  }
 
   useEffect(() => {
     if (manualDrink) return
@@ -365,12 +394,33 @@ function EditSheet({ bottle, onClose, onSave }) {
       priceEur: priceEur ? Number(priceEur) : null, purchaseDate, link, aromas, pairings,
       drinkFrom: drinkFrom ? Number(drinkFrom) : null, drinkUntil: drinkUntil ? Number(drinkUntil) : null,
       rackId, slot: isGrid ? '' : slot, row: isGrid ? gridRow : null, col: isGrid ? gridCol : null,
+      photoData, barcode,
     })
   }
 
   return (
-    <Sheet title="Wein bearbeiten" onClose={onClose} confirmLabel="Sichern" onConfirm={save} confirmDisabled={!name.trim()} z={60}>
+    <Sheet title="Wein bearbeiten" onClose={onClose} confirmLabel="Sichern" onConfirm={save} confirmDisabled={!name.trim() || analyzing} z={60}>
       <div className="space-y-5">
+        <FormSection title="Etikett-Foto" footer={photoData ? null : 'Leere Felder werden aus dem Etikett ergänzt, Eingetragenes bleibt.'}>
+          <div className="flex items-center gap-3">
+            <input ref={photoRef} type="file" accept="image/*" capture="environment" onChange={handlePhoto} className="hidden" />
+            <button type="button" onClick={() => photoRef.current?.click()} disabled={analyzing} className="btn-secondary flex-1">
+              <Icon name="camera" size={20} />{photoData ? 'Foto ändern' : 'Foto aufnehmen'}
+            </button>
+            {photoData && (
+              <>
+                <img src={photoData} className="h-12 w-12 rounded-lg object-cover flex-none" alt="Etikett" />
+                <button type="button" onClick={() => { setPhotoData(null); setPhotoMsg('') }} disabled={analyzing} aria-label="Foto entfernen"
+                  className="w-11 h-11 flex-none flex items-center justify-center text-gray-400">
+                  <Icon name="trash" size={20} />
+                </button>
+              </>
+            )}
+          </div>
+          {analyzing && <p className="text-callout text-primary-600 dark:text-primary-300" role="status">Etikett wird gelesen …</p>}
+          {photoMsg && !analyzing && <p className="text-callout text-primary-600 dark:text-primary-300" role="status">{photoMsg}</p>}
+        </FormSection>
+
         <FormSection title="Grunddaten">
           <div><label className="label" htmlFor="ed-name">Name</label><input id="ed-name" className="input" value={name} onChange={e => setName(e.target.value)} /></div>
           <div className="grid grid-cols-2 gap-3">
