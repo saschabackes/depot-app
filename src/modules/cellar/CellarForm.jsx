@@ -1,9 +1,9 @@
 import { useState, useRef, useEffect, useMemo } from 'react'
-import { supabase } from '../../lib/supabase'
 import { useCellar } from './store'
 import { isSparkling, CountryPicker, ClassificationPicker, Chip, COLOR_EMOJI, COLOR_OPTIONS, WINE_USAGES } from './wineConstants'
 import { estimateDrinkWindow } from './drinkWindow'
 import { FormSection, RackGrid } from './cellarUi'
+import { loadLabelPhoto, analyzeLabelPhoto, detectBarcode } from './labelPhoto'
 import AutocompleteInput from '../../components/AutocompleteInput'
 import BarcodeScanner from '../../components/BarcodeScanner'
 import { localISODate } from '../../utils/date'
@@ -121,68 +121,35 @@ export default function CellarForm({ prefilled, onClose }) {
 
   async function handlePhoto(e) {
     const file = e.target.files?.[0]; if (!file) return
-    const img = new Image(); const url = URL.createObjectURL(file)
-    await new Promise(res => { img.onload = res; img.src = url })
-    const canvas = document.createElement('canvas')
-    const max = 800
-    const scale = Math.min(1, max / Math.max(img.width, img.height))
-    canvas.width = img.width * scale; canvas.height = img.height * scale
-    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height)
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.7)
+    e.target.value = ''
+    const { dataUrl, canvas } = await loadLabelPhoto(file)
     setPhotoData(dataUrl)
-    URL.revokeObjectURL(url)
-    tryBarcodeFromImage(canvas)
+    detectBarcode(canvas).then(code => { if (code) { setBarcode(code); setBarMsg(`Barcode erkannt: ${code}`) } })
     analyzeLabel(dataUrl)
   }
 
   async function analyzeLabel(imageDataUrl) {
     setAnalyzing(true)
     setAnalyzeMsg('Etikett wird analysiert …')
-    try {
-      const { data: { session } } = await supabase.auth.getSession()
-      const res = await fetch('/.netlify/functions/analyze-label', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(session?.access_token && { Authorization: `Bearer ${session.access_token}` }),
-        },
-        body: JSON.stringify({ image: imageDataUrl }),
-      })
-      const json = await res.json()
-      if (!json.ok) {
-        setAnalyzeMsg(`Analyse fehlgeschlagen: ${json.error}`)
-        return
-      }
-      const d = json.data
-      if (d.name && !name)       setName(d.name)
-      if (d.winery && !winery)   setWinery(d.winery)
-      if (d.vintage)             setVintage(d.vintage)
-      if (d.region && !region)   setRegion(d.region)
-      if (d.country && !country) setCountry(d.country)
-      if (d.grape && !grape)     setGrape(d.grape)
-      if (d.color)               setColor(d.color)
-      if (d.sweetness)           setSweetness(d.sweetness)
-      if (d.wineType)            setWineType(d.wineType)
-      if (d.classification)      setClassification(d.classification)
-      const filled = [d.name, d.winery, d.region, d.grape].filter(Boolean)
-      setAnalyzeMsg(`${filled.length} ${filled.length === 1 ? 'Feld' : 'Felder'} erkannt` + (d.classification ? ` · ${d.classification}` : ''))
-    } catch {
-      setAnalyzeMsg('Analyse nicht verfügbar (nur mit netlify dev)')
-    } finally {
-      setAnalyzing(false)
+    const res = await analyzeLabelPhoto(imageDataUrl)
+    setAnalyzing(false)
+    if (!res.ok) {
+      setAnalyzeMsg(res.error ? `Analyse fehlgeschlagen: ${res.error}` : 'Analyse nicht verfügbar (nur mit netlify dev)')
+      return
     }
-  }
-
-  async function tryBarcodeFromImage(canvas) {
-    if (!('BarcodeDetector' in window)) return
-    try {
-      const detector = new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e'] })
-      const results = await detector.detect(canvas)
-      if (results.length > 0) {
-        setBarcode(results[0].rawValue)
-        setBarMsg(`Barcode erkannt: ${results[0].rawValue}`)
-      }
-    } catch { /* ignore */ }
+    const d = res.data
+    if (d.name && !name)       setName(d.name)
+    if (d.winery && !winery)   setWinery(d.winery)
+    if (d.vintage)             setVintage(d.vintage)
+    if (d.region && !region)   setRegion(d.region)
+    if (d.country && !country) setCountry(d.country)
+    if (d.grape && !grape)     setGrape(d.grape)
+    if (d.color)               setColor(d.color)
+    if (d.sweetness)           setSweetness(d.sweetness)
+    if (d.wineType)            setWineType(d.wineType)
+    if (d.classification)      setClassification(d.classification)
+    const filled = [d.name, d.winery, d.region, d.grape].filter(Boolean)
+    setAnalyzeMsg(`${filled.length} ${filled.length === 1 ? 'Feld' : 'Felder'} erkannt` + (d.classification ? ` · ${d.classification}` : ''))
   }
 
   function handleBarcodeDetected(code, productData) {
@@ -220,8 +187,8 @@ export default function CellarForm({ prefilled, onClose }) {
         <div className="space-y-5">
           {/* ── 1. Etikett & Barcode ─────────────────────────────────── */}
           <FormSection title="Etikett erfassen" footer="Fotografiere das Etikett – Name, Weingut, Jahrgang & Co. werden automatisch ausgefüllt.">
-            <input ref={photoRef} type="file" accept="image/*" capture="environment" onChange={handlePhoto} className="hidden" />
             <div className="flex gap-2">
+              <input ref={photoRef} type="file" accept="image/*" capture="environment" onChange={handlePhoto} className="hidden" />
               <button type="button" onClick={() => photoRef.current?.click()} className="btn-primary flex-1">
                 <Icon name="camera" size={20} />Etikett fotografieren
               </button>
